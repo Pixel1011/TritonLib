@@ -52,7 +52,7 @@ int TritonController::playFrequency(uint8_t channel, uint16_t frequency, int8_t 
   return sendLFOTone(&packet);
 }
 
-int TritonController::_playStereoAudio(uint8_t pcmBytes[], size_t length, TritonPCMMode mode, std::function<void(int step, int* readPointer)> callback) {
+int TritonController::_playStereoAudio(uint8_t pcmBytes[], size_t length, TritonPCMMode mode, std::function<void(int step, int* readPointer, int err)> callback) {
   if (length <= 0) return -1;
   // not enough bandwidth so cant play regardless
   if (this->pairType == ETritonPairType::k_ETritonPairType_Wireless && mode == TritonPCMMode::Khz8_16Bit) return -2;
@@ -96,7 +96,7 @@ int TritonController::_playStereoAudio(uint8_t pcmBytes[], size_t length, Triton
     playingAudio.store(true);
   }
   while (true) {
-    if (!playingAudio.load()) return 0;
+    if (!playingAudio.load()) return -2;
     // yes this intentionally skips the first 60-62 bytes
     readPointer += NEED_BYTES;
     uint8_t tmp[NEED_BYTES]{0};
@@ -134,8 +134,9 @@ int TritonController::_playStereoAudio(uint8_t pcmBytes[], size_t length, Triton
       }
     }
 
-    this->sendPCMStereo(&packet);
-    callback(NEED_BYTES, &readPointer);
+    int res = this->sendPCMStereo(&packet);
+    if (res < 0) return res;
+    callback(NEED_BYTES, &readPointer, 0);
     nextPacketTime += period;
 
     while (std::chrono::steady_clock::now() < nextPacketTime) {}
@@ -144,7 +145,7 @@ int TritonController::_playStereoAudio(uint8_t pcmBytes[], size_t length, Triton
   return 0;
 }
 
-int TritonController::playStereoAudio(uint8_t pcmBytes[], size_t length, TritonPCMMode mode, std::function<void(int step, int* readPointer)> callback) {
+int TritonController::playStereoAudio(uint8_t pcmBytes[], size_t length, TritonPCMMode mode, std::function<void(int step, int* readPointer, int err)> callback) {
   {
     std::scoped_lock lock(audioMutex);
     if (playingAudio.load()) {
@@ -154,7 +155,8 @@ int TritonController::playStereoAudio(uint8_t pcmBytes[], size_t length, TritonP
   if (playThread.joinable()) playThread.join();
 
   playThread = std::thread([this, pcmBytes, length, mode, callback = std::move(callback)]() {
-    _playStereoAudio(pcmBytes, length, mode, callback);
+    int res = _playStereoAudio(pcmBytes, length, mode, callback);
+    callback(0,nullptr,res);
   });
 
   return 1;
